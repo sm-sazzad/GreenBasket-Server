@@ -146,6 +146,48 @@ app.post("/products", async (req, res) => {
   }
 });
 
+// PATCH /products/:id - Update a product by ID
+app.patch("/products/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid product ID." });
+    }
+
+    const updatedData = { ...req.body };
+    delete updatedData._id;
+
+    if (updatedData.price !== undefined) {
+      updatedData.price = Number(updatedData.price);
+    }
+    if (updatedData.discountPrice !== undefined) {
+      updatedData.discountPrice =
+        updatedData.discountPrice === "" || updatedData.discountPrice === null
+          ? null
+          : Number(updatedData.discountPrice);
+    }
+    if (updatedData.stock !== undefined) {
+      updatedData.stock = Number(updatedData.stock);
+    }
+    updatedData.updatedAt = new Date();
+
+    const result = await productsCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: updatedData }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({ error: "Product not found." });
+    }
+
+    res.json(result);
+  } catch (error) {
+    console.error("PATCH /products/:id error:", error);
+    res.status(500).json({ error: "Failed to update product." });
+  }
+});
+
 connectToMongoDB().then(() => {
   app.listen(port, () => {
     console.log(`GreenBasket server is running on port ${port}`);
