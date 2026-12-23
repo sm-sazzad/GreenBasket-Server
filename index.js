@@ -214,6 +214,19 @@ app.delete("/products/:id", async (req, res) => {
   }
 });
 
+// GET /special-offers - Get discounted / special offer products
+app.get("/special-offers", async (req, res) => {
+  const query = {
+    $or: [{ isSpecialOffer: true }, { discountPercent: { $gt: 0 } }],
+  };
+  const result = await productsCollection
+    .find(query)
+    .sort({ discountPercent: -1, createdAt: -1 })
+    .limit(6)
+    .toArray();
+  res.send(result);
+});
+
 // GET /categories - Get all categories
 app.get("/categories", async (req, res) => {
   const result = await categories.find().toArray();
