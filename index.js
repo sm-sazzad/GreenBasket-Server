@@ -20,6 +20,7 @@ const client = new MongoClient(uri);
 
 let productsCollection;
 let categories;
+let cart;
 
 export async function connectToMongoDB() {
   try {
@@ -27,6 +28,7 @@ export async function connectToMongoDB() {
     const db = client.db(process.env.DB_NAME || "greenbasket");
     productsCollection = db.collection("products");
     categories = db.collection("categories");
+    cart = db.collection("cart");
     console.log("You successfully connected to MongoDB!");
     return client;
   } catch (err) {
@@ -247,6 +249,71 @@ app.get("/stores", async (req, res) => {
 // GET /categories - Get all categories
 app.get("/categories", async (req, res) => {
   const result = await categories.find().toArray();
+  res.send(result);
+});
+
+// Cart endpoints
+app.get("/cart", async (req, res) => {
+  const email = req.query.email;
+  const query = email ? { userEmail: email } : {};
+  const result = await cart.find(query).sort({ createdAt: -1 }).toArray();
+  res.send(result);
+});
+
+app.post("/cart", async (req, res) => {
+  const item = req.body;
+  const qty = Number(item.quantity || 1);
+
+  const existing = await cart.findOne({
+    userEmail: item.userEmail,
+    productId: item.productId,
+  });
+
+  if (existing) {
+    const result = await cart.updateOne(
+      { _id: existing._id },
+      { $inc: { quantity: qty } }
+    );
+    return res.send(result);
+  }
+
+  const result = await cart.insertOne({
+    ...item,
+    price: Number(item.price),
+    quantity: qty,
+    createdAt: new Date(),
+  });
+  res.send(result);
+});
+
+app.patch("/cart/:id", async (req, res) => {
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid cart item ID" });
+  }
+  const query = { _id: new ObjectId(id) };
+  const updatedDoc = {
+    $set: {
+      quantity: Math.max(1, Number(req.body.quantity)),
+    },
+  };
+  const result = await cart.updateOne(query, updatedDoc);
+  res.send(result);
+});
+
+app.delete("/cart/clear/:email", async (req, res) => {
+  const { email } = req.params;
+  const result = await cart.deleteMany({ userEmail: email });
+  res.send(result);
+});
+
+app.delete("/cart/:id", async (req, res) => {
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid cart item ID" });
+  }
+  const query = { _id: new ObjectId(id) };
+  const result = await cart.deleteOne(query);
   res.send(result);
 });
 
