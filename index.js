@@ -19,12 +19,14 @@ const uri = process.env.MONGODB_URI;
 const client = new MongoClient(uri);
 
 let productsCollection;
+let categories;
 
 export async function connectToMongoDB() {
   try {
     await client.connect();
     const db = client.db(process.env.DB_NAME || "greenbasket");
     productsCollection = db.collection("products");
+    categories = db.collection("categories");
     console.log("You successfully connected to MongoDB!");
     return client;
   } catch (err) {
@@ -210,6 +212,12 @@ app.delete("/products/:id", async (req, res) => {
     console.error("DELETE /products/:id error:", error);
     res.status(500).json({ error: "Failed to delete product." });
   }
+});
+
+// GET /categories - Get all categories
+app.get("/categories", async (req, res) => {
+  const result = await categories.find().toArray();
+  res.send(result);
 });
 
 connectToMongoDB().then(() => {
