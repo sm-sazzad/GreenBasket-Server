@@ -222,7 +222,24 @@ app.get("/special-offers", async (req, res) => {
   const result = await productsCollection
     .find(query)
     .sort({ discountPercent: -1, createdAt: -1 })
-    .limit(6)
+    .toArray();
+  res.send(result);
+});
+
+// GET /stores - Get unique stores using MongoDB aggregation
+app.get("/stores", async (req, res) => {
+  const result = await productsCollection
+    .aggregate([
+      {
+        $group: {
+          _id: "$storeName",
+          totalProducts: { $sum: 1 },
+          image: { $first: "$image" },
+          categories: { $addToSet: "$category" },
+        },
+      },
+      { $sort: { totalProducts: -1 } },
+    ])
     .toArray();
   res.send(result);
 });
