@@ -188,6 +188,30 @@ app.patch("/products/:id", async (req, res) => {
   }
 });
 
+// DELETE /products/:id - Delete a product by ID
+app.delete("/products/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid product ID." });
+    }
+
+    const result = await productsCollection.deleteOne({
+      _id: new ObjectId(id),
+    });
+
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ error: "Product not found." });
+    }
+
+    res.json(result);
+  } catch (error) {
+    console.error("DELETE /products/:id error:", error);
+    res.status(500).json({ error: "Failed to delete product." });
+  }
+});
+
 connectToMongoDB().then(() => {
   app.listen(port, () => {
     console.log(`GreenBasket server is running on port ${port}`);
