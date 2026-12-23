@@ -37,6 +37,71 @@ app.get("/", (req, res) => {
   res.send("GreenBasket server is running");
 });
 
+// GET /products - Get all products with search, filter, and pagination
+app.get("/products", async (req, res) => {
+  try {
+    const {
+      search,
+      category,
+      featured,
+      discount,
+      managerEmail,
+      page = 1,
+      limit = 12,
+    } = req.query;
+
+    const query = {};
+
+    if (search) {
+      query.$or = [
+        { name: { $regex: search, $options: "i" } },
+        { category: { $regex: search, $options: "i" } },
+        { storeName: { $regex: search, $options: "i" } },
+      ];
+    }
+
+    if (category && category !== "All") {
+      query.category = category;
+    }
+
+    if (featured === "true") {
+      query.featured = true;
+    }
+
+    if (discount === "true") {
+      query.discountPrice = { $ne: null, $gt: 0 };
+    }
+
+    if (managerEmail) {
+      query.managerEmail = managerEmail;
+    }
+
+    const pageNum = Math.max(1, Number(page));
+    const limitNum = Math.max(1, Number(limit));
+    const skip = (pageNum - 1) * limitNum;
+
+    const [products, total] = await Promise.all([
+      productsCollection
+        .find(query)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limitNum)
+        .toArray(),
+      productsCollection.countDocuments(query),
+    ]);
+
+    res.json({
+      products,
+      total,
+      page: pageNum,
+      totalPages: Math.ceil(total / limitNum),
+    });
+  } catch (error) {
+    console.error("GET /products error:", error);
+    res.status(500).json({ error: "Failed to fetch products." });
+  }
+});
+
 // POST /products - Add a new grocery product
 app.post("/products", async (req, res) => {
   try {
