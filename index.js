@@ -47,6 +47,7 @@ app.get("/products", async (req, res) => {
     const {
       search,
       category,
+      storeName,
       featured,
       discount,
       managerEmail,
@@ -66,6 +67,10 @@ app.get("/products", async (req, res) => {
 
     if (category && category !== "All") {
       query.category = category;
+    }
+
+    if (storeName) {
+      query.storeName = storeName;
     }
 
     if (featured === "true") {
