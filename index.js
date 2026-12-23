@@ -102,6 +102,28 @@ app.get("/products", async (req, res) => {
   }
 });
 
+// GET /products/:id - Get a single product by ID
+app.get("/products/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid product ID." });
+    }
+
+    const product = await productsCollection.findOne({ _id: new ObjectId(id) });
+
+    if (!product) {
+      return res.status(404).json({ error: "Product not found." });
+    }
+
+    res.json(product);
+  } catch (error) {
+    console.error("GET /products/:id error:", error);
+    res.status(500).json({ error: "Failed to fetch product." });
+  }
+});
+
 // POST /products - Add a new grocery product
 app.post("/products", async (req, res) => {
   try {
