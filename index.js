@@ -759,8 +759,12 @@ app.post("/ai/chat", async (req, res) => {
   }
 });
 
-connectToMongoDB().then(() => {
+await connectToMongoDB();
+
+if (!process.env.VERCEL) {
   app.listen(port, () => {
     console.log(`GreenBasket server is running on port ${port}`);
   });
-});
+}
+
+export default app;
