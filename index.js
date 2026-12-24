@@ -679,6 +679,53 @@ app.patch(
   },
 );
 
+// GET /admin/users - Get all users (Admin only)
+app.get("/admin/users", verifyToken, verifyAdmin, async (req, res) => {
+  const result = await usersCollection.find().sort({ createdAt: -1 }).toArray();
+  res.send(result);
+});
+
+// PATCH /admin/users/:id/role - Change user role (Customer / Store Manager / Admin)
+app.patch(
+  "/admin/users/:id/role",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid user ID" });
+    }
+    const allowedRoles = ["Customer", "Store Manager", "Admin"];
+    const nextRole = req.body.role;
+    if (!allowedRoles.includes(nextRole)) {
+      return res.status(400).send({ message: "Invalid role" });
+    }
+    const result = await usersCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { role: nextRole } },
+    );
+    res.send(result);
+  },
+);
+
+// PATCH /admin/users/:id/block - Block or Unblock a user
+app.patch(
+  "/admin/users/:id/block",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid user ID" });
+    }
+    const result = await usersCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { isBlocked: Boolean(req.body.isBlocked) } },
+    );
+    res.send(result);
+  },
+);
+
 // Favorites / Wishlist endpoints
 app.get("/favorites", verifyToken, async (req, res) => {
   const email = req.query.email;
