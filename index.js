@@ -125,6 +125,49 @@ let cart;
 let orders;
 let usersCollection;
 
+// Role verification middlewares (checks user role from MongoDB)
+const verifyAdmin = async (req, res, next) => {
+  const email = req.user?.email;
+  const dbUser = await usersCollection.findOne({ email });
+
+  if (!dbUser || dbUser.role !== "Admin") {
+    return res.status(403).send({ message: "Forbidden: Admin access only" });
+  }
+
+  next();
+};
+
+const verifyManager = async (req, res, next) => {
+  const email = req.user?.email;
+  const dbUser = await usersCollection.findOne({ email });
+
+  if (
+    !dbUser ||
+    dbUser.role !== "Store Manager" ||
+    dbUser.isActive === false
+  ) {
+    return res
+      .status(403)
+      .send({ message: "Forbidden: Store Manager access only" });
+  }
+
+  next();
+};
+
+const verifyCustomer = async (req, res, next) => {
+  const email = req.user?.email;
+  const dbUser = await usersCollection.findOne({ email });
+
+  if (
+    !dbUser ||
+    (dbUser.role !== "Customer" && dbUser.role !== "Normal User")
+  ) {
+    return res.status(403).send({ message: "Forbidden: Customer access only" });
+  }
+
+  next();
+};
+
 export async function connectToMongoDB() {
   try {
     await client.connect();
@@ -239,7 +282,7 @@ app.get("/products/:id", async (req, res) => {
 });
 
 // POST /products - Add a new grocery product
-app.post("/products", verifyToken, async (req, res) => {
+app.post("/products", verifyToken, verifyManager, async (req, res) => {
   try {
     const product = {
       ...req.body,
@@ -261,7 +304,7 @@ app.post("/products", verifyToken, async (req, res) => {
 });
 
 // PATCH /products/:id - Update a product by ID
-app.patch("/products/:id", verifyToken, async (req, res) => {
+app.patch("/products/:id", verifyToken, verifyManager, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -303,7 +346,7 @@ app.patch("/products/:id", verifyToken, async (req, res) => {
 });
 
 // DELETE /products/:id - Delete a product by ID
-app.delete("/products/:id", verifyToken, async (req, res) => {
+app.delete("/products/:id", verifyToken, verifyManager, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -363,14 +406,14 @@ app.get("/categories", async (req, res) => {
 });
 
 // Cart endpoints
-app.get("/cart", async (req, res) => {
+app.get("/cart", verifyToken, async (req, res) => {
   const email = req.query.email;
   const query = email ? { userEmail: email } : {};
   const result = await cart.find(query).sort({ createdAt: -1 }).toArray();
   res.send(result);
 });
 
-app.post("/cart", verifyToken, async (req, res) => {
+app.post("/cart", verifyToken, verifyCustomer, async (req, res) => {
   const item = req.body;
   const qty = Number(item.quantity || 1);
 
@@ -396,7 +439,7 @@ app.post("/cart", verifyToken, async (req, res) => {
   res.send(result);
 });
 
-app.patch("/cart/:id", verifyToken, async (req, res) => {
+app.patch("/cart/:id", verifyToken, verifyCustomer, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid cart item ID" });
@@ -411,13 +454,13 @@ app.patch("/cart/:id", verifyToken, async (req, res) => {
   res.send(result);
 });
 
-app.delete("/cart/clear/:email", verifyToken, async (req, res) => {
+app.delete("/cart/clear/:email", verifyToken, verifyCustomer, async (req, res) => {
   const { email } = req.params;
   const result = await cart.deleteMany({ userEmail: email });
   res.send(result);
 });
 
-app.delete("/cart/:id", verifyToken, async (req, res) => {
+app.delete("/cart/:id", verifyToken, verifyCustomer, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid cart item ID" });
@@ -428,7 +471,7 @@ app.delete("/cart/:id", verifyToken, async (req, res) => {
 });
 
 // Orders endpoints
-app.get("/orders", async (req, res) => {
+app.get("/orders", verifyToken, async (req, res) => {
   const { customerEmail, managerEmail, paymentStatus } = req.query;
   const query = {};
 
@@ -446,7 +489,7 @@ app.get("/orders", async (req, res) => {
   res.send(result);
 });
 
-app.post("/orders", verifyToken, async (req, res) => {
+app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
   const orderData = req.body;
 
   // Prevent duplicate order when refreshing /success
@@ -484,7 +527,7 @@ app.post("/orders", verifyToken, async (req, res) => {
   res.status(201).send({ insertedId: result.insertedId, ...newOrder });
 });
 
-app.patch("/orders/:id/status", verifyToken, async (req, res) => {
+app.patch("/orders/:id/status", verifyToken, verifyManager, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid order ID" });
@@ -499,7 +542,7 @@ app.patch("/orders/:id/status", verifyToken, async (req, res) => {
   res.send(result);
 });
 
-app.patch("/orders/:id/cancel", verifyToken, async (req, res) => {
+app.patch("/orders/:id/cancel", verifyToken, verifyCustomer, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid order ID" });
@@ -515,7 +558,7 @@ app.patch("/orders/:id/cancel", verifyToken, async (req, res) => {
 });
 
 // Verify Stripe payment directly from Stripe servers & save order
-app.post("/orders/verify-stripe", verifyToken, async (req, res) => {
+app.post("/orders/verify-stripe", verifyToken, verifyCustomer, async (req, res) => {
   if (!stripe) {
     return res
       .status(500)
@@ -539,7 +582,7 @@ app.post("/orders/verify-stripe", verifyToken, async (req, res) => {
 
 // Admin API endpoints
 // GET /admin/stats - 8 live stats using simple MongoDB Aggregation
-app.get("/admin/stats", async (req, res) => {
+app.get("/admin/stats", verifyToken, verifyAdmin, async (req, res) => {
   // 1. Simple counts
   const totalCustomers = await usersCollection.countDocuments({
     role: { $in: ["Customer", "Normal User"] },
@@ -586,7 +629,7 @@ app.get("/admin/stats", async (req, res) => {
 });
 
 // GET /admin/managers - Get all Store Managers
-app.get("/admin/managers", async (req, res) => {
+app.get("/admin/managers", verifyToken, verifyAdmin, async (req, res) => {
   const result = await usersCollection
     .find({ role: "Store Manager" })
     .sort({ createdAt: -1 })
@@ -595,7 +638,7 @@ app.get("/admin/managers", async (req, res) => {
 });
 
 // PATCH /admin/managers/:id/status - Activate or Deactivate a Store Manager
-app.patch("/admin/managers/:id/status", verifyToken, async (req, res) => {
+app.patch("/admin/managers/:id/status", verifyToken, verifyAdmin, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid manager ID" });
