@@ -120,6 +120,7 @@ let productsCollection;
 let categories;
 let cart;
 let orders;
+let usersCollection;
 
 export async function connectToMongoDB() {
   try {
@@ -129,6 +130,7 @@ export async function connectToMongoDB() {
     categories = db.collection("categories");
     cart = db.collection("cart");
     orders = db.collection("orders");
+    usersCollection = db.collection("user");
     console.log("You successfully connected to MongoDB!");
     return client;
   } catch (err) {
@@ -530,6 +532,78 @@ app.post("/orders/verify-stripe", async (req, res) => {
   }
 
   return res.status(400).send({ message: "Payment not completed" });
+});
+
+// Admin API endpoints
+// GET /admin/stats - 8 live stats using simple MongoDB Aggregation
+app.get("/admin/stats", async (req, res) => {
+  // 1. Simple counts
+  const totalCustomers = await usersCollection.countDocuments({ role: "Normal User" });
+  const totalManagers = await usersCollection.countDocuments({ role: "Store Manager" });
+  const totalProducts = await productsCollection.countDocuments();
+  const totalOrders = await orders.countDocuments();
+  const pendingOrders = await orders.countDocuments({ orderStatus: "pending" });
+  const deliveredOrders = await orders.countDocuments({
+    orderStatus: { $in: ["Delivered", "delivered", "completed"] },
+  });
+
+  // 2. Total unique stores using Aggregation
+  // $group groups all products by storeName -> one row per store
+  // $count counts how many unique stores there are
+  const storeResult = await productsCollection
+    .aggregate([
+      { $group: { _id: "$storeName" } },
+      { $count: "total" },
+    ])
+    .toArray();
+  const totalStores = storeResult[0]?.total || 0;
+
+  // 3. Total revenue from Paid orders using Aggregation
+  // $match picks only Paid orders
+  // $group adds up totalAmount from those orders
+  const revenueResult = await orders
+    .aggregate([
+      { $match: { paymentStatus: "Paid" } },
+      { $group: { _id: null, total: { $sum: "$totalAmount" } } },
+    ])
+    .toArray();
+  const totalRevenue = revenueResult[0]?.total || 0;
+
+  res.send({
+    totalCustomers,
+    totalManagers,
+    totalStores,
+    totalProducts,
+    totalOrders,
+    pendingOrders,
+    deliveredOrders,
+    totalRevenue,
+  });
+});
+
+// GET /admin/managers - Get all Store Managers
+app.get("/admin/managers", async (req, res) => {
+  const result = await usersCollection
+    .find({ role: "Store Manager" })
+    .sort({ createdAt: -1 })
+    .toArray();
+  res.send(result);
+});
+
+// PATCH /admin/managers/:id/status - Activate or Deactivate a Store Manager
+app.patch("/admin/managers/:id/status", async (req, res) => {
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid manager ID" });
+  }
+  const query = { _id: new ObjectId(id) };
+  const updatedDoc = {
+    $set: {
+      isActive: Boolean(req.body.isActive),
+    },
+  };
+  const result = await usersCollection.updateOne(query, updatedDoc);
+  res.send(result);
 });
 
 connectToMongoDB().then(() => {
