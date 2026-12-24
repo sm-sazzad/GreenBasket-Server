@@ -3,6 +3,7 @@ import cors from "cors";
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
 import Stripe from "stripe";
+import verifyToken from "./verifyToken.js";
 
 const stripe = process.env.STRIPE_SECRET_KEY
   ? new Stripe(process.env.STRIPE_SECRET_KEY)
@@ -238,7 +239,7 @@ app.get("/products/:id", async (req, res) => {
 });
 
 // POST /products - Add a new grocery product
-app.post("/products", async (req, res) => {
+app.post("/products", verifyToken, async (req, res) => {
   try {
     const product = {
       ...req.body,
@@ -260,7 +261,7 @@ app.post("/products", async (req, res) => {
 });
 
 // PATCH /products/:id - Update a product by ID
-app.patch("/products/:id", async (req, res) => {
+app.patch("/products/:id", verifyToken, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -302,7 +303,7 @@ app.patch("/products/:id", async (req, res) => {
 });
 
 // DELETE /products/:id - Delete a product by ID
-app.delete("/products/:id", async (req, res) => {
+app.delete("/products/:id", verifyToken, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -369,7 +370,7 @@ app.get("/cart", async (req, res) => {
   res.send(result);
 });
 
-app.post("/cart", async (req, res) => {
+app.post("/cart", verifyToken, async (req, res) => {
   const item = req.body;
   const qty = Number(item.quantity || 1);
 
@@ -395,7 +396,7 @@ app.post("/cart", async (req, res) => {
   res.send(result);
 });
 
-app.patch("/cart/:id", async (req, res) => {
+app.patch("/cart/:id", verifyToken, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid cart item ID" });
@@ -410,13 +411,13 @@ app.patch("/cart/:id", async (req, res) => {
   res.send(result);
 });
 
-app.delete("/cart/clear/:email", async (req, res) => {
+app.delete("/cart/clear/:email", verifyToken, async (req, res) => {
   const { email } = req.params;
   const result = await cart.deleteMany({ userEmail: email });
   res.send(result);
 });
 
-app.delete("/cart/:id", async (req, res) => {
+app.delete("/cart/:id", verifyToken, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid cart item ID" });
@@ -445,7 +446,7 @@ app.get("/orders", async (req, res) => {
   res.send(result);
 });
 
-app.post("/orders", async (req, res) => {
+app.post("/orders", verifyToken, async (req, res) => {
   const orderData = req.body;
 
   // Prevent duplicate order when refreshing /success
@@ -483,7 +484,7 @@ app.post("/orders", async (req, res) => {
   res.status(201).send({ insertedId: result.insertedId, ...newOrder });
 });
 
-app.patch("/orders/:id/status", async (req, res) => {
+app.patch("/orders/:id/status", verifyToken, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid order ID" });
@@ -498,7 +499,7 @@ app.patch("/orders/:id/status", async (req, res) => {
   res.send(result);
 });
 
-app.patch("/orders/:id/cancel", async (req, res) => {
+app.patch("/orders/:id/cancel", verifyToken, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid order ID" });
@@ -514,7 +515,7 @@ app.patch("/orders/:id/cancel", async (req, res) => {
 });
 
 // Verify Stripe payment directly from Stripe servers & save order
-app.post("/orders/verify-stripe", async (req, res) => {
+app.post("/orders/verify-stripe", verifyToken, async (req, res) => {
   if (!stripe) {
     return res
       .status(500)
@@ -594,7 +595,7 @@ app.get("/admin/managers", async (req, res) => {
 });
 
 // PATCH /admin/managers/:id/status - Activate or Deactivate a Store Manager
-app.patch("/admin/managers/:id/status", async (req, res) => {
+app.patch("/admin/managers/:id/status", verifyToken, async (req, res) => {
   const { id } = req.params;
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid manager ID" });
