@@ -21,6 +21,7 @@ const client = new MongoClient(uri);
 let productsCollection;
 let categories;
 let cart;
+let orders;
 
 export async function connectToMongoDB() {
   try {
@@ -29,6 +30,7 @@ export async function connectToMongoDB() {
     productsCollection = db.collection("products");
     categories = db.collection("categories");
     cart = db.collection("cart");
+    orders = db.collection("orders");
     console.log("You successfully connected to MongoDB!");
     return client;
   } catch (err) {
@@ -319,6 +321,93 @@ app.delete("/cart/:id", async (req, res) => {
   }
   const query = { _id: new ObjectId(id) };
   const result = await cart.deleteOne(query);
+  res.send(result);
+});
+
+// Orders endpoints
+app.get("/orders", async (req, res) => {
+  const { customerEmail, managerEmail, paymentStatus } = req.query;
+  const query = {};
+
+  if (customerEmail) {
+    query.customerEmail = customerEmail;
+  }
+  if (managerEmail) {
+    query["items.managerEmail"] = managerEmail;
+  }
+  if (paymentStatus && paymentStatus !== "All") {
+    query.paymentStatus = paymentStatus;
+  }
+
+  const result = await orders.find(query).sort({ createdAt: -1 }).toArray();
+  res.send(result);
+});
+
+app.post("/orders", async (req, res) => {
+  const orderData = req.body;
+
+  // Prevent duplicate order when refreshing /success
+  if (orderData.transactionId) {
+    const existing = await orders.findOne({
+      transactionId: orderData.transactionId,
+    });
+    if (existing) {
+      return res.send(existing);
+    }
+  }
+
+  const newOrder = {
+    orderNumber: orderData.orderNumber || `GB-${Date.now()}`,
+    ...orderData,
+    orderStatus: orderData.orderStatus || "pending",
+    createdAt: new Date(),
+  };
+
+  const result = await orders.insertOne(newOrder);
+
+  // Decrease stock and increase soldCount for each ordered product
+  if (Array.isArray(newOrder.items)) {
+    for (const item of newOrder.items) {
+      if (item.productId && ObjectId.isValid(item.productId)) {
+        const qty = Number(item.quantity || 1);
+        await productsCollection.updateOne(
+          { _id: new ObjectId(item.productId) },
+          { $inc: { stock: -qty, soldCount: qty } }
+        );
+      }
+    }
+  }
+
+  res.status(201).send({ insertedId: result.insertedId, ...newOrder });
+});
+
+app.patch("/orders/:id/status", async (req, res) => {
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid order ID" });
+  }
+  const query = { _id: new ObjectId(id) };
+  const updatedDoc = {
+    $set: {
+      orderStatus: req.body.orderStatus,
+    },
+  };
+  const result = await orders.updateOne(query, updatedDoc);
+  res.send(result);
+});
+
+app.patch("/orders/:id/cancel", async (req, res) => {
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid order ID" });
+  }
+  const query = { _id: new ObjectId(id) };
+  const updatedDoc = {
+    $set: {
+      orderStatus: "cancelled",
+    },
+  };
+  const result = await orders.updateOne(query, updatedDoc);
   res.send(result);
 });
 
