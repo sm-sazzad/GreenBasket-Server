@@ -40,9 +40,16 @@ async function saveStripePaidOrder(session) {
     0,
   );
   const deliveryCharge = subtotal >= 1000 ? 0 : 60;
+  const code = (session.metadata?.couponCode || "").trim().toUpperCase();
+  const couponDiscount =
+    code === "FRESH10"
+      ? Math.round(subtotal * 0.1)
+      : code === "SAVE50"
+        ? Math.min(50, subtotal)
+        : 0;
   const amountPaid = session.amount_total
     ? session.amount_total / 100
-    : subtotal + deliveryCharge;
+    : Math.max(0, subtotal + deliveryCharge - couponDiscount);
 
   const newOrder = {
     orderNumber: `GB-${Date.now()}`,
@@ -55,6 +62,8 @@ async function saveStripePaidOrder(session) {
     deliveryAddress: session.metadata?.deliveryAddress || "",
     items: cartItems,
     subtotal,
+    couponCode: couponDiscount > 0 ? code : null,
+    couponDiscount,
     deliveryCharge,
     totalAmount: amountPaid,
     paymentMethod: "Stripe",
@@ -65,7 +74,15 @@ async function saveStripePaidOrder(session) {
     createdAt: new Date(),
   };
 
-  await orders.insertOne(newOrder);
+  try {
+    await orders.insertOne(newOrder);
+  } catch (err) {
+    // Handle concurrent webhook + /success race (duplicate transactionId)
+    if (err?.code === 11000) {
+      return orders.findOne({ transactionId: session.id });
+    }
+    throw err;
+  }
 
   for (const item of cartItems) {
     if (item.productId && ObjectId.isValid(item.productId)) {
@@ -186,10 +203,13 @@ export async function connectToMongoDB() {
     usersCollection = db.collection("user");
     favorites = db.collection("favorites");
     reviews = db.collection("reviews");
-    // Prevent duplicate orders for the same Stripe transactionId
+    // Prevent duplicate orders for the same Stripe transactionId (ignores null COD orders)
     await orders.createIndex(
       { transactionId: 1 },
-      { unique: true, sparse: true },
+      {
+        unique: true,
+        partialFilterExpression: { transactionId: { $type: "string" } },
+      },
     );
     console.log("You successfully connected to MongoDB!");
     return client;
@@ -329,6 +349,9 @@ app.patch("/products/:id", verifyToken, verifyManager, async (req, res) => {
 
     const updatedData = { ...req.body };
     delete updatedData._id;
+    delete updatedData.managerEmail;
+    delete updatedData.soldCount;
+    delete updatedData.createdAt;
 
     if (updatedData.price !== undefined) {
       updatedData.price = Number(updatedData.price);
@@ -696,7 +719,7 @@ app.post(
 
     const sessionEmail =
       session?.metadata?.userEmail || session?.customer_details?.email;
-    if (sessionEmail && sessionEmail !== req.user.email) {
+    if (!sessionEmail || sessionEmail !== req.user.email) {
       return res
         .status(403)
         .send({ message: "Forbidden: This payment session does not belong to you" });
