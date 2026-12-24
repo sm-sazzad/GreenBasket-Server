@@ -16,9 +16,7 @@
 
 <br />
 
-[🚀 API Base URL](http://localhost:5000) &nbsp;•&nbsp; [🌐 Client URL](http://localhost:3000) &nbsp;•&nbsp; [🔌 Endpoints](#-api-endpoints) &nbsp;•&nbsp; [⚙️ Setup](#️-local-setup)
-
-> **Note:** Replace `localhost` links with your deployed Vercel URLs after deployment.
+[🚀 API Base URL](https://greenbasket-server-alpha.vercel.app/) &nbsp;•&nbsp; [🌐 Client URL](https://greenbasket-alpha.vercel.app/) &nbsp;•&nbsp; [💻 Client Repo](https://github.com/sm-sazzad/GreenBasket-Smart-Grocery-Marketplace-Delivery-System) &nbsp;•&nbsp; [🔌 Endpoints](#-api-endpoints) &nbsp;•&nbsp; [⚙️ Setup](#️-local-setup)
 
 </div>
 
@@ -87,8 +85,8 @@ greenbasket-server/
 
 ```bash
 # 1. Clone the repository
-git clone <server-repo-url>
-cd greenbasket-server
+git clone https://github.com/sm-sazzad/GreenBasket-Server.git
+cd GreenBasket-Server
 
 # 2. Install dependencies
 npm install
