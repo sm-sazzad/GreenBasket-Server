@@ -125,6 +125,8 @@ let categories;
 let cart;
 let orders;
 let usersCollection;
+let favorites;
+let reviews;
 
 // Role verification middlewares (checks user role from MongoDB)
 const verifyAdmin = async (req, res, next) => {
@@ -174,6 +176,8 @@ export async function connectToMongoDB() {
     cart = db.collection("cart");
     orders = db.collection("orders");
     usersCollection = db.collection("user");
+    favorites = db.collection("favorites");
+    reviews = db.collection("reviews");
     console.log("You successfully connected to MongoDB!");
     return client;
   } catch (err) {
@@ -674,6 +678,70 @@ app.patch(
     res.send(result);
   },
 );
+
+// Favorites / Wishlist endpoints
+app.get("/favorites", verifyToken, async (req, res) => {
+  const email = req.query.email;
+  const query = email ? { userEmail: email } : {};
+  const result = await favorites.find(query).sort({ createdAt: -1 }).toArray();
+  res.send(result);
+});
+
+app.post("/favorites", verifyToken, async (req, res) => {
+  const item = req.body;
+  const existing = await favorites.findOne({
+    userEmail: item.userEmail,
+    productId: item.productId,
+  });
+  if (existing) {
+    return res.send(existing);
+  }
+  const result = await favorites.insertOne({
+    ...item,
+    createdAt: new Date(),
+  });
+  res.send(result);
+});
+
+app.delete("/favorites/:id", verifyToken, async (req, res) => {
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid favorite ID" });
+  }
+  const result = await favorites.deleteOne({ _id: new ObjectId(id) });
+  res.send(result);
+});
+
+// Product Reviews & Ratings endpoints
+app.get("/reviews/:productId", async (req, res) => {
+  const { productId } = req.params;
+  const result = await reviews
+    .find({ productId })
+    .sort({ createdAt: -1 })
+    .toArray();
+  res.send(result);
+});
+
+app.post("/reviews", verifyToken, async (req, res) => {
+  const review = {
+    productId: req.body.productId,
+    userEmail: req.user?.email || req.body.userEmail,
+    userName: req.body.userName || "Customer",
+    userImage: req.body.userImage || "",
+    rating: Math.min(5, Math.max(1, Number(req.body.rating || 5))),
+    comment: (req.body.comment || "").trim(),
+    createdAt: new Date(),
+  };
+
+  if (!review.productId || !review.comment) {
+    return res
+      .status(400)
+      .send({ message: "productId and comment are required" });
+  }
+
+  const result = await reviews.insertOne(review);
+  res.status(201).send({ insertedId: result.insertedId, ...review });
+});
 
 // AI Grocery Assistant (Google Gemini with Function Calling)
 app.post("/ai/chat", async (req, res) => {
