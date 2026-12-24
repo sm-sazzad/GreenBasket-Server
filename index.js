@@ -2,6 +2,11 @@ import express from "express";
 import cors from "cors";
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
+import Stripe from "stripe";
+
+const stripe = process.env.STRIPE_SECRET_KEY
+  ? new Stripe(process.env.STRIPE_SECRET_KEY)
+  : null;
 
 const app = express();
 const port = process.env.PORT || 5000;
@@ -13,6 +18,99 @@ app.use(
     credentials: true,
   })
 );
+
+// Helper: verify & save a paid Stripe session into MongoDB orders
+async function saveStripePaidOrder(session) {
+  if (!session || session.payment_status !== "paid") return null;
+
+  const existing = await orders.findOne({ transactionId: session.id });
+  if (existing) return existing;
+
+  const userEmail =
+    session.metadata?.userEmail || session.customer_details?.email || "";
+  if (!userEmail) return null;
+
+  const cartItems = await cart.find({ userEmail }).toArray();
+  if (cartItems.length === 0) return null;
+
+  const subtotal = cartItems.reduce(
+    (sum, item) => sum + Number(item.price) * Number(item.quantity),
+    0
+  );
+  const deliveryCharge = subtotal >= 1000 ? 0 : 60;
+  const amountPaid = session.amount_total ? session.amount_total / 100 : subtotal + deliveryCharge;
+
+  const newOrder = {
+    orderNumber: `GB-${Date.now()}`,
+    customerEmail: userEmail,
+    customerName:
+      session.metadata?.customerName ||
+      session.customer_details?.name ||
+      "Customer",
+    contactNumber: session.metadata?.contactNumber || "",
+    deliveryAddress: session.metadata?.deliveryAddress || "",
+    items: cartItems,
+    subtotal,
+    deliveryCharge,
+    totalAmount: amountPaid,
+    paymentMethod: "Stripe",
+    paymentStatus: "Paid",
+    transactionId: session.id,
+    paidAt: new Date(),
+    orderStatus: "pending",
+    createdAt: new Date(),
+  };
+
+  await orders.insertOne(newOrder);
+
+  for (const item of cartItems) {
+    if (item.productId && ObjectId.isValid(item.productId)) {
+      const qty = Number(item.quantity || 1);
+      await productsCollection.updateOne(
+        { _id: new ObjectId(item.productId) },
+        { $inc: { stock: -qty, soldCount: qty } }
+      );
+    }
+  }
+
+  await cart.deleteMany({ userEmail });
+  return newOrder;
+}
+
+// Stripe Webhook (MUST be before express.json())
+app.post(
+  "/webhook",
+  express.raw({ type: "application/json" }),
+  async (req, res) => {
+    if (!stripe) {
+      return res.status(500).send({ message: "STRIPE_SECRET_KEY is not set" });
+    }
+
+    let event;
+    const sig = req.headers["stripe-signature"];
+
+    try {
+      if (process.env.STRIPE_WEBHOOK_SECRET && sig) {
+        event = stripe.webhooks.constructEvent(
+          req.body,
+          sig,
+          process.env.STRIPE_WEBHOOK_SECRET
+        );
+      } else {
+        event = JSON.parse(req.body.toString());
+      }
+    } catch (err) {
+      return res.status(400).send(`Webhook Error: ${err.message}`);
+    }
+
+    if (event.type === "checkout.session.completed") {
+      await saveStripePaidOrder(event.data.object);
+    }
+
+    res.json({ received: true });
+  }
+);
+
 app.use(express.json());
 
 const uri = process.env.MONGODB_URI;
@@ -409,6 +507,29 @@ app.patch("/orders/:id/cancel", async (req, res) => {
   };
   const result = await orders.updateOne(query, updatedDoc);
   res.send(result);
+});
+
+// Verify Stripe payment directly from Stripe servers & save order
+app.post("/orders/verify-stripe", async (req, res) => {
+  if (!stripe) {
+    return res
+      .status(500)
+      .send({ message: "STRIPE_SECRET_KEY is not set on server" });
+  }
+
+  const { sessionId } = req.body;
+  if (!sessionId) {
+    return res.status(400).send({ message: "sessionId is required" });
+  }
+
+  const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+  if (session?.status === "complete" && session.payment_status === "paid") {
+    const order = await saveStripePaidOrder(session);
+    return res.send({ verified: true, order });
+  }
+
+  return res.status(400).send({ message: "Payment not completed" });
 });
 
 connectToMongoDB().then(() => {
