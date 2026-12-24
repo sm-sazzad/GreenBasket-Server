@@ -16,7 +16,7 @@ app.use(
   cors({
     origin: process.env.CLIENT_URL || "http://localhost:3000",
     credentials: true,
-  })
+  }),
 );
 
 // Helper: verify & save a paid Stripe session into MongoDB orders
@@ -35,10 +35,12 @@ async function saveStripePaidOrder(session) {
 
   const subtotal = cartItems.reduce(
     (sum, item) => sum + Number(item.price) * Number(item.quantity),
-    0
+    0,
   );
   const deliveryCharge = subtotal >= 1000 ? 0 : 60;
-  const amountPaid = session.amount_total ? session.amount_total / 100 : subtotal + deliveryCharge;
+  const amountPaid = session.amount_total
+    ? session.amount_total / 100
+    : subtotal + deliveryCharge;
 
   const newOrder = {
     orderNumber: `GB-${Date.now()}`,
@@ -68,7 +70,7 @@ async function saveStripePaidOrder(session) {
       const qty = Number(item.quantity || 1);
       await productsCollection.updateOne(
         { _id: new ObjectId(item.productId) },
-        { $inc: { stock: -qty, soldCount: qty } }
+        { $inc: { stock: -qty, soldCount: qty } },
       );
     }
   }
@@ -94,7 +96,7 @@ app.post(
         event = stripe.webhooks.constructEvent(
           req.body,
           sig,
-          process.env.STRIPE_WEBHOOK_SECRET
+          process.env.STRIPE_WEBHOOK_SECRET,
         );
       } else {
         event = JSON.parse(req.body.toString());
@@ -108,7 +110,7 @@ app.post(
     }
 
     res.json({ received: true });
-  }
+  },
 );
 
 app.use(express.json());
@@ -285,7 +287,7 @@ app.patch("/products/:id", async (req, res) => {
 
     const result = await productsCollection.updateOne(
       { _id: new ObjectId(id) },
-      { $set: updatedData }
+      { $set: updatedData },
     );
 
     if (result.matchedCount === 0) {
@@ -379,7 +381,7 @@ app.post("/cart", async (req, res) => {
   if (existing) {
     const result = await cart.updateOne(
       { _id: existing._id },
-      { $inc: { quantity: qty } }
+      { $inc: { quantity: qty } },
     );
     return res.send(result);
   }
@@ -472,7 +474,7 @@ app.post("/orders", async (req, res) => {
         const qty = Number(item.quantity || 1);
         await productsCollection.updateOne(
           { _id: new ObjectId(item.productId) },
-          { $inc: { stock: -qty, soldCount: qty } }
+          { $inc: { stock: -qty, soldCount: qty } },
         );
       }
     }
@@ -538,8 +540,12 @@ app.post("/orders/verify-stripe", async (req, res) => {
 // GET /admin/stats - 8 live stats using simple MongoDB Aggregation
 app.get("/admin/stats", async (req, res) => {
   // 1. Simple counts
-  const totalCustomers = await usersCollection.countDocuments({ role: "Normal User" });
-  const totalManagers = await usersCollection.countDocuments({ role: "Store Manager" });
+  const totalCustomers = await usersCollection.countDocuments({
+    role: { $in: ["Customer", "Normal User"] },
+  });
+  const totalManagers = await usersCollection.countDocuments({
+    role: "Store Manager",
+  });
   const totalProducts = await productsCollection.countDocuments();
   const totalOrders = await orders.countDocuments();
   const pendingOrders = await orders.countDocuments({ orderStatus: "pending" });
@@ -551,10 +557,7 @@ app.get("/admin/stats", async (req, res) => {
   // $group groups all products by storeName -> one row per store
   // $count counts how many unique stores there are
   const storeResult = await productsCollection
-    .aggregate([
-      { $group: { _id: "$storeName" } },
-      { $count: "total" },
-    ])
+    .aggregate([{ $group: { _id: "$storeName" } }, { $count: "total" }])
     .toArray();
   const totalStores = storeResult[0]?.total || 0;
 
