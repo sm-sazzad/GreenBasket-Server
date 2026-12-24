@@ -93,16 +93,18 @@ app.post(
     let event;
     const sig = req.headers["stripe-signature"];
 
+    if (!process.env.STRIPE_WEBHOOK_SECRET || !sig) {
+      return res
+        .status(400)
+        .send({ message: "Webhook signature or secret missing." });
+    }
+
     try {
-      if (process.env.STRIPE_WEBHOOK_SECRET && sig) {
-        event = stripe.webhooks.constructEvent(
-          req.body,
-          sig,
-          process.env.STRIPE_WEBHOOK_SECRET,
-        );
-      } else {
-        event = JSON.parse(req.body.toString());
-      }
+      event = stripe.webhooks.constructEvent(
+        req.body,
+        sig,
+        process.env.STRIPE_WEBHOOK_SECRET,
+      );
     } catch (err) {
       return res.status(400).send(`Webhook Error: ${err.message}`);
     }
@@ -133,7 +135,7 @@ const verifyAdmin = async (req, res, next) => {
   const email = req.user?.email;
   const dbUser = await usersCollection.findOne({ email });
 
-  if (!dbUser || dbUser.role !== "Admin") {
+  if (!dbUser || dbUser.role !== "Admin" || dbUser.isBlocked === true) {
     return res.status(403).send({ message: "Forbidden: Admin access only" });
   }
 
@@ -144,7 +146,12 @@ const verifyManager = async (req, res, next) => {
   const email = req.user?.email;
   const dbUser = await usersCollection.findOne({ email });
 
-  if (!dbUser || dbUser.role !== "Store Manager" || dbUser.isActive === false) {
+  if (
+    !dbUser ||
+    dbUser.role !== "Store Manager" ||
+    dbUser.isActive === false ||
+    dbUser.isBlocked === true
+  ) {
     return res
       .status(403)
       .send({ message: "Forbidden: Store Manager access only" });
@@ -159,7 +166,8 @@ const verifyCustomer = async (req, res, next) => {
 
   if (
     !dbUser ||
-    (dbUser.role !== "Customer" && dbUser.role !== "Normal User")
+    (dbUser.role !== "Customer" && dbUser.role !== "Normal User") ||
+    dbUser.isBlocked === true
   ) {
     return res.status(403).send({ message: "Forbidden: Customer access only" });
   }
@@ -178,6 +186,11 @@ export async function connectToMongoDB() {
     usersCollection = db.collection("user");
     favorites = db.collection("favorites");
     reviews = db.collection("reviews");
+    // Prevent duplicate orders for the same Stripe transactionId
+    await orders.createIndex(
+      { transactionId: 1 },
+      { unique: true, sparse: true },
+    );
     console.log("You successfully connected to MongoDB!");
     return client;
   } catch (err) {
@@ -287,6 +300,7 @@ app.post("/products", verifyToken, verifyManager, async (req, res) => {
   try {
     const product = {
       ...req.body,
+      managerEmail: req.user.email,
       price: Number(req.body.price),
       discountPrice:
         req.body.discountPrice !== undefined && req.body.discountPrice !== ""
@@ -331,12 +345,14 @@ app.patch("/products/:id", verifyToken, verifyManager, async (req, res) => {
     updatedData.updatedAt = new Date();
 
     const result = await productsCollection.updateOne(
-      { _id: new ObjectId(id) },
+      { _id: new ObjectId(id), managerEmail: req.user.email },
       { $set: updatedData },
     );
 
     if (result.matchedCount === 0) {
-      return res.status(404).json({ error: "Product not found." });
+      return res
+        .status(404)
+        .json({ error: "Product not found or access denied." });
     }
 
     res.json(result);
@@ -357,10 +373,13 @@ app.delete("/products/:id", verifyToken, verifyManager, async (req, res) => {
 
     const result = await productsCollection.deleteOne({
       _id: new ObjectId(id),
+      managerEmail: req.user.email,
     });
 
     if (result.deletedCount === 0) {
-      return res.status(404).json({ error: "Product not found." });
+      return res
+        .status(404)
+        .json({ error: "Product not found or access denied." });
     }
 
     res.json(result);
@@ -406,26 +425,27 @@ app.get("/categories", async (req, res) => {
   res.send(result);
 });
 
-// Cart endpoints
+// Cart endpoints (strictly scoped to req.user.email)
 app.get("/cart", verifyToken, async (req, res) => {
-  const email = req.query.email;
-  const query = email ? { userEmail: email } : {};
-  const result = await cart.find(query).sort({ createdAt: -1 }).toArray();
+  const result = await cart
+    .find({ userEmail: req.user.email })
+    .sort({ createdAt: -1 })
+    .toArray();
   res.send(result);
 });
 
 app.post("/cart", verifyToken, verifyCustomer, async (req, res) => {
   const item = req.body;
-  const qty = Number(item.quantity || 1);
+  const qty = Math.max(1, Number(item.quantity || 1));
 
   const existing = await cart.findOne({
-    userEmail: item.userEmail,
+    userEmail: req.user.email,
     productId: item.productId,
   });
 
   if (existing) {
     const result = await cart.updateOne(
-      { _id: existing._id },
+      { _id: existing._id, userEmail: req.user.email },
       { $inc: { quantity: qty } },
     );
     return res.send(result);
@@ -433,6 +453,7 @@ app.post("/cart", verifyToken, verifyCustomer, async (req, res) => {
 
   const result = await cart.insertOne({
     ...item,
+    userEmail: req.user.email,
     price: Number(item.price),
     quantity: qty,
     createdAt: new Date(),
@@ -445,13 +466,16 @@ app.patch("/cart/:id", verifyToken, verifyCustomer, async (req, res) => {
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid cart item ID" });
   }
-  const query = { _id: new ObjectId(id) };
+  const query = { _id: new ObjectId(id), userEmail: req.user.email };
   const updatedDoc = {
     $set: {
       quantity: Math.max(1, Number(req.body.quantity)),
     },
   };
   const result = await cart.updateOne(query, updatedDoc);
+  if (result.matchedCount === 0) {
+    return res.status(404).send({ message: "Cart item not found" });
+  }
   res.send(result);
 });
 
@@ -460,8 +484,7 @@ app.delete(
   verifyToken,
   verifyCustomer,
   async (req, res) => {
-    const { email } = req.params;
-    const result = await cart.deleteMany({ userEmail: email });
+    const result = await cart.deleteMany({ userEmail: req.user.email });
     res.send(result);
   },
 );
@@ -471,22 +494,25 @@ app.delete("/cart/:id", verifyToken, verifyCustomer, async (req, res) => {
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid cart item ID" });
   }
-  const query = { _id: new ObjectId(id) };
+  const query = { _id: new ObjectId(id), userEmail: req.user.email };
   const result = await cart.deleteOne(query);
   res.send(result);
 });
 
-// Orders endpoints
+// Orders endpoints (strictly role & ownership scoped)
 app.get("/orders", verifyToken, async (req, res) => {
-  const { customerEmail, managerEmail, paymentStatus } = req.query;
+  const { paymentStatus } = req.query;
+  const dbUser = await usersCollection.findOne({ email: req.user.email });
   const query = {};
 
-  if (customerEmail) {
-    query.customerEmail = customerEmail;
+  if (dbUser?.role === "Admin") {
+    // Admin can view all orders
+  } else if (dbUser?.role === "Store Manager") {
+    query["items.managerEmail"] = req.user.email;
+  } else {
+    query.customerEmail = req.user.email;
   }
-  if (managerEmail) {
-    query["items.managerEmail"] = managerEmail;
-  }
+
   if (paymentStatus && paymentStatus !== "All") {
     query.paymentStatus = paymentStatus;
   }
@@ -497,37 +523,86 @@ app.get("/orders", verifyToken, async (req, res) => {
 
 app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
   const orderData = req.body;
+  const customerEmail = req.user.email;
 
-  // Prevent duplicate order when refreshing /success
-  if (orderData.transactionId) {
-    const existing = await orders.findOne({
-      transactionId: orderData.transactionId,
-    });
-    if (existing) {
-      return res.send(existing);
-    }
+  if (!Array.isArray(orderData.items) || orderData.items.length === 0) {
+    return res.status(400).send({ message: "Order items are required" });
   }
 
+  // Look up REAL product prices from MongoDB (never trust client total/status!)
+  const verifiedItems = [];
+  for (const item of orderData.items) {
+    if (!item.productId || !ObjectId.isValid(item.productId)) {
+      return res.status(400).send({ message: "Invalid product in order" });
+    }
+    const dbProduct = await productsCollection.findOne({
+      _id: new ObjectId(item.productId),
+    });
+    if (!dbProduct) {
+      return res
+        .status(404)
+        .send({ message: `Product not found: ${item.name || ""}` });
+    }
+    const qty = Math.max(1, Math.floor(Number(item.quantity || 1)));
+    if (dbProduct.stock < qty) {
+      return res
+        .status(400)
+        .send({ message: `Insufficient stock for ${dbProduct.name}` });
+    }
+    verifiedItems.push({
+      productId: String(dbProduct._id),
+      name: dbProduct.name,
+      image: dbProduct.image,
+      storeName: dbProduct.storeName,
+      unit: dbProduct.unit,
+      price: Number(dbProduct.discountPrice ?? dbProduct.price),
+      quantity: qty,
+      managerEmail: dbProduct.managerEmail || "",
+    });
+  }
+
+  const subtotal = verifiedItems.reduce(
+    (sum, item) => sum + item.price * item.quantity,
+    0,
+  );
+  const code = (orderData.couponCode || "").trim().toUpperCase();
+  const couponDiscount =
+    code === "FRESH10"
+      ? Math.round(subtotal * 0.1)
+      : code === "SAVE50"
+        ? Math.min(50, subtotal)
+        : 0;
+  const deliveryCharge = subtotal >= 1000 ? 0 : 60;
+  const totalAmount = Math.max(0, subtotal + deliveryCharge - couponDiscount);
+
   const newOrder = {
-    orderNumber: orderData.orderNumber || `GB-${Date.now()}`,
-    ...orderData,
-    orderStatus: orderData.orderStatus || "pending",
+    orderNumber: `GB-${Date.now()}`,
+    customerEmail,
+    customerName: (orderData.customerName || "").trim() || "Customer",
+    contactNumber: (orderData.contactNumber || "").trim(),
+    deliveryAddress: (orderData.deliveryAddress || "").trim(),
+    items: verifiedItems,
+    subtotal,
+    couponCode: couponDiscount > 0 ? code : null,
+    couponDiscount,
+    deliveryCharge,
+    totalAmount,
+    paymentMethod: "Cash on Delivery",
+    paymentStatus: "Unpaid",
+    transactionId: null,
+    orderStatus: "pending",
     createdAt: new Date(),
   };
 
   const result = await orders.insertOne(newOrder);
 
   // Decrease stock and increase soldCount for each ordered product
-  if (Array.isArray(newOrder.items)) {
-    for (const item of newOrder.items) {
-      if (item.productId && ObjectId.isValid(item.productId)) {
-        const qty = Number(item.quantity || 1);
-        await productsCollection.updateOne(
-          { _id: new ObjectId(item.productId) },
-          { $inc: { stock: -qty, soldCount: qty } },
-        );
-      }
-    }
+  for (const item of newOrder.items) {
+    const qty = Number(item.quantity || 1);
+    await productsCollection.updateOne(
+      { _id: new ObjectId(item.productId) },
+      { $inc: { stock: -qty, soldCount: qty } },
+    );
   }
 
   res.status(201).send({ insertedId: result.insertedId, ...newOrder });
@@ -542,13 +617,21 @@ app.patch(
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({ message: "Invalid order ID" });
     }
-    const query = { _id: new ObjectId(id) };
+    const query = {
+      _id: new ObjectId(id),
+      "items.managerEmail": req.user.email,
+    };
     const updatedDoc = {
       $set: {
         orderStatus: req.body.orderStatus,
       },
     };
     const result = await orders.updateOne(query, updatedDoc);
+    if (result.matchedCount === 0) {
+      return res
+        .status(404)
+        .send({ message: "Order not found or access denied" });
+    }
     res.send(result);
   },
 );
@@ -562,13 +645,32 @@ app.patch(
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({ message: "Invalid order ID" });
     }
-    const query = { _id: new ObjectId(id) };
-    const updatedDoc = {
-      $set: {
-        orderStatus: "cancelled",
-      },
+    const query = {
+      _id: new ObjectId(id),
+      customerEmail: req.user.email,
+      orderStatus: "pending",
     };
-    const result = await orders.updateOne(query, updatedDoc);
+    const existingOrder = await orders.findOne(query);
+    if (!existingOrder) {
+      return res
+        .status(400)
+        .send({ message: "Only your own pending orders can be cancelled" });
+    }
+    const result = await orders.updateOne(query, {
+      $set: { orderStatus: "cancelled" },
+    });
+    // Restore stock and decrease soldCount for cancelled items
+    if (Array.isArray(existingOrder.items)) {
+      for (const item of existingOrder.items) {
+        if (item.productId && ObjectId.isValid(item.productId)) {
+          const qty = Number(item.quantity || 1);
+          await productsCollection.updateOne(
+            { _id: new ObjectId(item.productId) },
+            { $inc: { stock: qty, soldCount: -qty } },
+          );
+        }
+      }
+    }
     res.send(result);
   },
 );
@@ -591,6 +693,14 @@ app.post(
     }
 
     const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+    const sessionEmail =
+      session?.metadata?.userEmail || session?.customer_details?.email;
+    if (sessionEmail && sessionEmail !== req.user.email) {
+      return res
+        .status(403)
+        .send({ message: "Forbidden: This payment session does not belong to you" });
+    }
 
     if (session?.status === "complete" && session.payment_status === "paid") {
       const order = await saveStripePaidOrder(session);
@@ -700,6 +810,12 @@ app.patch(
     if (!allowedRoles.includes(nextRole)) {
       return res.status(400).send({ message: "Invalid role" });
     }
+    const targetUser = await usersCollection.findOne({ _id: new ObjectId(id) });
+    if (targetUser && targetUser.email === req.user.email && nextRole !== "Admin") {
+      return res
+        .status(400)
+        .send({ message: "You cannot remove your own Admin role" });
+    }
     const result = await usersCollection.updateOne(
       { _id: new ObjectId(id) },
       { $set: { role: nextRole } },
@@ -718,6 +834,12 @@ app.patch(
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({ message: "Invalid user ID" });
     }
+    const targetUser = await usersCollection.findOne({ _id: new ObjectId(id) });
+    if (targetUser && targetUser.email === req.user.email && req.body.isBlocked) {
+      return res
+        .status(400)
+        .send({ message: "You cannot block your own account" });
+    }
     const result = await usersCollection.updateOne(
       { _id: new ObjectId(id) },
       { $set: { isBlocked: Boolean(req.body.isBlocked) } },
@@ -726,18 +848,19 @@ app.patch(
   },
 );
 
-// Favorites / Wishlist endpoints
+// Favorites / Wishlist endpoints (strictly scoped to req.user.email)
 app.get("/favorites", verifyToken, async (req, res) => {
-  const email = req.query.email;
-  const query = email ? { userEmail: email } : {};
-  const result = await favorites.find(query).sort({ createdAt: -1 }).toArray();
+  const result = await favorites
+    .find({ userEmail: req.user.email })
+    .sort({ createdAt: -1 })
+    .toArray();
   res.send(result);
 });
 
 app.post("/favorites", verifyToken, async (req, res) => {
   const item = req.body;
   const existing = await favorites.findOne({
-    userEmail: item.userEmail,
+    userEmail: req.user.email,
     productId: item.productId,
   });
   if (existing) {
@@ -745,6 +868,7 @@ app.post("/favorites", verifyToken, async (req, res) => {
   }
   const result = await favorites.insertOne({
     ...item,
+    userEmail: req.user.email,
     createdAt: new Date(),
   });
   res.send(result);
@@ -755,7 +879,13 @@ app.delete("/favorites/:id", verifyToken, async (req, res) => {
   if (!ObjectId.isValid(id)) {
     return res.status(400).send({ message: "Invalid favorite ID" });
   }
-  const result = await favorites.deleteOne({ _id: new ObjectId(id) });
+  const result = await favorites.deleteOne({
+    _id: new ObjectId(id),
+    userEmail: req.user.email,
+  });
+  if (result.deletedCount === 0) {
+    return res.status(404).send({ message: "Favorite item not found" });
+  }
   res.send(result);
 });
 
