@@ -63,6 +63,9 @@ greenbasket-server/
 | **Manager** | `PATCH /orders/:id/status` | Update order delivery status |
 | **Admin** | `GET /admin/stats` | 8 live platform KPIs (MongoDB Aggregation) |
 | **Admin** | `GET /admin/managers` • `PATCH /admin/managers/:id/status` | View & activate/deactivate Store Managers |
+| **Admin** | `GET /admin/users` • `PATCH /admin/users/:id/role` • `PATCH /admin/users/:id/block` | View all users, change roles & block/unblock |
+| **Auth** | `GET /favorites` • `POST /favorites` • `DELETE /favorites/:id` | User wishlist / favorites CRUD |
+| **Public / Auth** | `GET /reviews/:productId` • `POST /reviews` | View & submit product reviews & ratings |
 | **Stripe** | `POST /webhook` | Stripe payment webhook *(raw body + signature verified)* |
 
 ---
