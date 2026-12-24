@@ -4,6 +4,7 @@ import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
 import Stripe from "stripe";
 import verifyToken from "./verifyToken.js";
+import { askGroceryAI } from "./aiAssistant.js";
 
 const stripe = process.env.STRIPE_SECRET_KEY
   ? new Stripe(process.env.STRIPE_SECRET_KEY)
@@ -141,11 +142,7 @@ const verifyManager = async (req, res, next) => {
   const email = req.user?.email;
   const dbUser = await usersCollection.findOne({ email });
 
-  if (
-    !dbUser ||
-    dbUser.role !== "Store Manager" ||
-    dbUser.isActive === false
-  ) {
+  if (!dbUser || dbUser.role !== "Store Manager" || dbUser.isActive === false) {
     return res
       .status(403)
       .send({ message: "Forbidden: Store Manager access only" });
@@ -454,11 +451,16 @@ app.patch("/cart/:id", verifyToken, verifyCustomer, async (req, res) => {
   res.send(result);
 });
 
-app.delete("/cart/clear/:email", verifyToken, verifyCustomer, async (req, res) => {
-  const { email } = req.params;
-  const result = await cart.deleteMany({ userEmail: email });
-  res.send(result);
-});
+app.delete(
+  "/cart/clear/:email",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    const { email } = req.params;
+    const result = await cart.deleteMany({ userEmail: email });
+    res.send(result);
+  },
+);
 
 app.delete("/cart/:id", verifyToken, verifyCustomer, async (req, res) => {
   const { id } = req.params;
@@ -527,58 +529,73 @@ app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
   res.status(201).send({ insertedId: result.insertedId, ...newOrder });
 });
 
-app.patch("/orders/:id/status", verifyToken, verifyManager, async (req, res) => {
-  const { id } = req.params;
-  if (!ObjectId.isValid(id)) {
-    return res.status(400).send({ message: "Invalid order ID" });
-  }
-  const query = { _id: new ObjectId(id) };
-  const updatedDoc = {
-    $set: {
-      orderStatus: req.body.orderStatus,
-    },
-  };
-  const result = await orders.updateOne(query, updatedDoc);
-  res.send(result);
-});
+app.patch(
+  "/orders/:id/status",
+  verifyToken,
+  verifyManager,
+  async (req, res) => {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid order ID" });
+    }
+    const query = { _id: new ObjectId(id) };
+    const updatedDoc = {
+      $set: {
+        orderStatus: req.body.orderStatus,
+      },
+    };
+    const result = await orders.updateOne(query, updatedDoc);
+    res.send(result);
+  },
+);
 
-app.patch("/orders/:id/cancel", verifyToken, verifyCustomer, async (req, res) => {
-  const { id } = req.params;
-  if (!ObjectId.isValid(id)) {
-    return res.status(400).send({ message: "Invalid order ID" });
-  }
-  const query = { _id: new ObjectId(id) };
-  const updatedDoc = {
-    $set: {
-      orderStatus: "cancelled",
-    },
-  };
-  const result = await orders.updateOne(query, updatedDoc);
-  res.send(result);
-});
+app.patch(
+  "/orders/:id/cancel",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid order ID" });
+    }
+    const query = { _id: new ObjectId(id) };
+    const updatedDoc = {
+      $set: {
+        orderStatus: "cancelled",
+      },
+    };
+    const result = await orders.updateOne(query, updatedDoc);
+    res.send(result);
+  },
+);
 
 // Verify Stripe payment directly from Stripe servers & save order
-app.post("/orders/verify-stripe", verifyToken, verifyCustomer, async (req, res) => {
-  if (!stripe) {
-    return res
-      .status(500)
-      .send({ message: "STRIPE_SECRET_KEY is not set on server" });
-  }
+app.post(
+  "/orders/verify-stripe",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    if (!stripe) {
+      return res
+        .status(500)
+        .send({ message: "STRIPE_SECRET_KEY is not set on server" });
+    }
 
-  const { sessionId } = req.body;
-  if (!sessionId) {
-    return res.status(400).send({ message: "sessionId is required" });
-  }
+    const { sessionId } = req.body;
+    if (!sessionId) {
+      return res.status(400).send({ message: "sessionId is required" });
+    }
 
-  const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
 
-  if (session?.status === "complete" && session.payment_status === "paid") {
-    const order = await saveStripePaidOrder(session);
-    return res.send({ verified: true, order });
-  }
+    if (session?.status === "complete" && session.payment_status === "paid") {
+      const order = await saveStripePaidOrder(session);
+      return res.send({ verified: true, order });
+    }
 
-  return res.status(400).send({ message: "Payment not completed" });
-});
+    return res.status(400).send({ message: "Payment not completed" });
+  },
+);
 
 // Admin API endpoints
 // GET /admin/stats - 8 live stats using simple MongoDB Aggregation
@@ -638,19 +655,40 @@ app.get("/admin/managers", verifyToken, verifyAdmin, async (req, res) => {
 });
 
 // PATCH /admin/managers/:id/status - Activate or Deactivate a Store Manager
-app.patch("/admin/managers/:id/status", verifyToken, verifyAdmin, async (req, res) => {
-  const { id } = req.params;
-  if (!ObjectId.isValid(id)) {
-    return res.status(400).send({ message: "Invalid manager ID" });
+app.patch(
+  "/admin/managers/:id/status",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid manager ID" });
+    }
+    const query = { _id: new ObjectId(id) };
+    const updatedDoc = {
+      $set: {
+        isActive: Boolean(req.body.isActive),
+      },
+    };
+    const result = await usersCollection.updateOne(query, updatedDoc);
+    res.send(result);
+  },
+);
+
+// AI Grocery Assistant (Google Gemini with Function Calling)
+app.post("/ai/chat", async (req, res) => {
+  try {
+    const { message } = req.body;
+    if (!message || !message.trim()) {
+      return res.status(400).send({ message: "Message is required" });
+    }
+
+    const result = await askGroceryAI(message.trim(), productsCollection);
+    res.send(result); // { reply, products }
+  } catch (error) {
+    console.error("AI Error:", error);
+    res.status(500).send({ message: "AI is busy right now. Try again later." });
   }
-  const query = { _id: new ObjectId(id) };
-  const updatedDoc = {
-    $set: {
-      isActive: Boolean(req.body.isActive),
-    },
-  };
-  const result = await usersCollection.updateOne(query, updatedDoc);
-  res.send(result);
 });
 
 connectToMongoDB().then(() => {
